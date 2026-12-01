@@ -67,6 +67,19 @@ namespace MusicLib
             }
         }
 
+        // Moves to the next song if the song is still the current one: for the player's events, which shouldn't skip a
+        // song someone has just chosen.
+        public void NextSongIfCurrent(SongData song)
+        {
+            lock (songLock)
+            {
+                if (CurrentSong != song)
+                    return;
+
+                NextSong();
+            }
+        }
+
         public virtual void PlayCurrentSong()
         {
             SongChanged?.Invoke(this, EventArgs.Empty);

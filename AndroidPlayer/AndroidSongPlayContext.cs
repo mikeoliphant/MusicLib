@@ -74,6 +74,13 @@ namespace AndroidPlayer
     {
         Android.Media.MediaPlayer player;
 
+        // The player is used from the thread changing the song and from its own events (on the UI thread): its calls are
+        // made under this lock. Each song played gets a new generation, so the events of a song that has since been
+        // replaced do nothing.
+        readonly object playerLock = new object();
+        int playGeneration;
+        int startedGeneration;
+
         public AndroidSongPlayContext(FileProvider fileProvider)
             : base(fileProvider)
         {
@@ -87,32 +94,58 @@ namespace AndroidPlayer
             player.SetAudioAttributes(audioAttributes);
 
             player.Completion += Player_Completion;
+            player.Error += Player_Error;
         }
 
+        // The current song finished playing: on to the next one (off the UI thread: it loads over the network). A
+        // completion from before the current song started is a replaced song's, and ignored.
         private void Player_Completion(object? sender, EventArgs e)
         {
-            // Off the UI thread: loading the next song goes over the network
-            Task.Run(NextSong);
+            SongData song;
+
+            lock (playerLock)
+            {
+                if (startedGeneration != playGeneration)
+                    return;
+
+                song = CurrentSong;
+            }
+
+            Task.Run(() => NextSongIfCurrent(song));
         }
 
-        private async void Player_Prepared(object? sender, EventArgs e)
+        // A song that can't be played is skipped. Handled, so the player doesn't report a completion as well.
+        private void Player_Error(object? sender, Android.Media.MediaPlayer.ErrorEventArgs e)
         {
-            player.Prepared -= Player_Prepared;
+            e.Handled = true;
 
-            await Task.Delay(1000);
+            SongData song = CurrentSong;
 
-            player.Start();
+            Console.WriteLine($"MusicLib player: error {e.What} ({e.Extra}) playing {song?.FileName}");
+
+            if (song == null)
+                return;
+
+            Task.Run(() => NextSongIfCurrent(song));
         }
 
         public override void PlayCurrentSong()
         {
             base.PlayCurrentSong();
 
+            int generation;
+
+            // The song playing stops now. Reset is allowed in every state (Stop isn't: on a player that has nothing
+            // loaded it's an error).
+            lock (playerLock)
+            {
+                generation = ++playGeneration;
+
+                player.Reset();
+            }
+
             try
             {
-                player.Stop();
-                player.Reset();
-
                 StreamMediaDataSource mp3Stream = new StreamMediaDataSource(SongFileProvider.GetInputStream(CurrentSong.FileName))
                 {
                     Name = CurrentSong.FileName
@@ -134,21 +167,44 @@ namespace AndroidPlayer
 
                 float dbOffset = -11;
 
-                if (!double.IsNaN(dbGain))
+                lock (playerLock)
                 {
-                    float linearGain = (float)Math.Pow(10, ((dbGain + dbOffset) / 20));
+                    if (!double.IsNaN(dbGain))
+                    {
+                        float linearGain = (float)Math.Pow(10, ((dbGain + dbOffset) / 20));
 
-                    player.SetVolume(linearGain, linearGain);
+                        player.SetVolume(linearGain, linearGain);
+                    }
+
+                    player.SetDataSource(mp3Stream);
+
+                    EventHandler? prepared = null;
+
+                    // Starts a second after it's ready, unless another song has been asked for since
+                    prepared = async (sender, e) =>
+                    {
+                        player.Prepared -= prepared;
+
+                        await Task.Delay(1000);
+
+                        lock (playerLock)
+                        {
+                            if (generation != playGeneration)
+                                return;
+
+                            startedGeneration = generation;
+
+                            player.Start();
+                        }
+                    };
+
+                    player.Prepared += prepared;
+                    player.PrepareAsync();
                 }
-
-                player.SetDataSource(mp3Stream);
-
-                player.Prepared += Player_Prepared;
-                player.PrepareAsync();
             }
             catch (Exception ex)
             {
-
+                Console.WriteLine($"MusicLib player: can't play {CurrentSong?.FileName}: {ex}");
             }
         }
 
@@ -156,22 +212,32 @@ namespace AndroidPlayer
         {
             base.Stop();
 
-            player.Stop();
-            player.Reset();
+            lock (playerLock)
+            {
+                playGeneration++;
+
+                player.Reset();
+            }
         }
 
         public override void Play()
         {
             base.Play();
 
-            player.Start();
+            lock (playerLock)
+            {
+                player.Start();
+            }
         }
 
         public override void Pause()
         {
             base.Pause();
 
-            player.Pause();
+            lock (playerLock)
+            {
+                player.Pause();
+            }
         }
     }
 }
