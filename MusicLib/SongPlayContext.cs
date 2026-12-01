@@ -25,7 +25,7 @@ namespace MusicLib
         public SongData CurrentSong { get; private set; }
 
         public event EventHandler SongChanged;
-        HttpListener httpListener;
+        readonly object songLock = new object();
 
         int currentSongIndex = 0;
 
@@ -47,13 +47,24 @@ namespace MusicLib
             return false;
         }
 
+        // Moves to the next song (from the start again after the last), and plays it. Song changes come from the player,
+        // the UI and the web server, so they're done one at a time; this can wait for one that's loading a song over the
+        // network, so don't call it on a UI thread.
         public void NextSong()
         {
-            currentSongIndex++;
+            lock (songLock)
+            {
+                SongIndex index = SongIndex;
 
-            CurrentSong = SongIndex.Songs[currentSongIndex];
+                if ((index == null) || (index.Songs.Count == 0))
+                    return;
 
-            PlayCurrentSong();
+                currentSongIndex = (currentSongIndex + 1) % index.Songs.Count;
+
+                CurrentSong = index.Songs[currentSongIndex];
+
+                PlayCurrentSong();
+            }
         }
 
         public virtual void PlayCurrentSong()
@@ -137,56 +148,146 @@ namespace MusicLib
                     break;
             }
 
-            SongIndex = songIndex;
+            if (songIndex.Songs.Count == 0)
+                return;
 
-            CurrentSong = SongIndex.Songs[currentSongIndex];
+            lock (songLock)
+            {
+                SongIndex = songIndex;
 
-            PlayCurrentSong();
+                currentSongIndex = 0;
+
+                CurrentSong = SongIndex.Songs[currentSongIndex];
+
+                PlayCurrentSong();
+            }
         }
 
+        static void LogServerError(string what, Exception ex)
+        {
+            Console.WriteLine($"MusicLib web server: {what}: {ex}");
+        }
+
+        // The listener is made once and kept. Each request is handled on a task of its own, so a slow one (a song loading
+        // over the network) doesn't hold up the others, and a failed one only fails itself. If the listener itself fails,
+        // it is closed (freeing the port) and started again.
         async Task RunHttpServer()
         {
             while (true)
             {
-                httpListener = new HttpListener();
-                httpListener.Prefixes.Add(HttpListenUrl);
-
-                httpListener.Start();
+                HttpListener httpListener = new HttpListener();
 
                 try
                 {
+                    httpListener.Prefixes.Add(HttpListenUrl);
+
+                    httpListener.Start();
+
                     while (true)
                     {
-                        HttpListenerContext context = httpListener.GetContext();
-                        HttpListenerRequest request = context.Request;
+                        HttpListenerContext context = await httpListener.GetContextAsync();
 
-                        if (request.HttpMethod == "POST")
+                        _ = Task.Run(() => HandleRequest(context));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LogServerError("listener", ex);
+                }
+
+                try
+                {
+                    httpListener.Close();
+                }
+                catch { }
+
+                await Task.Delay(5000);
+            }
+        }
+
+        async Task HandleRequest(HttpListenerContext context)
+        {
+            HttpListenerResponse response = context.Response;
+
+            try
+            {
+                HttpListenerRequest request = context.Request;
+
+                if (request.HttpMethod == "POST")
+                {
+                    try
+                    {
+                        switch (request.Url?.AbsolutePath)
                         {
-                            switch (request.Url.AbsolutePath)
-                            {
-                                case "/next_song":
-                                    NextSong();
-                                    break;
-                                case "/playlist":
-                                    string playlistType = request.QueryString.Get("type");
+                            case "/next_song":
+                                NextSong();
+                                break;
 
-                                    SetPlaylist(playlistType);
-
-                                    break;
-                            }
-
+                            case "/playlist":
+                                await SetPlaylist(request.QueryString.Get("type") ?? "");
+                                break;
                         }
+                    }
+                    catch (Exception ex)
+                    {
+                        LogServerError(request.Url?.AbsolutePath ?? "POST", ex);
+                    }
 
-                        using HttpListenerResponse response = context.Response;
+                    // Back to the page with a GET, so reloading it doesn't post again
+                    response.StatusCode = (int)HttpStatusCode.SeeOther;
+                    response.RedirectLocation = "/";
 
-                        string last5 = "<h2>Last 5:</h2>";
+                    return;
+                }
 
-                        for (int i = currentSongIndex - 1; (i >= 0) && (i > (currentSongIndex - 6)); i--)
-                        {
-                            last5 += $"<h3>{SongIndex.Songs[i].Artist} - {SongIndex.Songs[i].Title}<h3>\n";
-                        }
+                byte[] buffer = Encoding.UTF8.GetBytes(GetPage());
 
-                        string responseString = $"""
+                response.ContentLength64 = buffer.Length;
+                response.ContentType = "text/html; charset=utf-8";
+
+                await response.OutputStream.WriteAsync(buffer, 0, buffer.Length);
+            }
+            catch (Exception ex)
+            {
+                // Most likely the browser went away
+                LogServerError("request", ex);
+            }
+            finally
+            {
+                try
+                {
+                    response.Close();
+                }
+                catch { }
+            }
+        }
+
+        string GetPage()
+        {
+            // What's playing as it is now (a song change replaces these, it doesn't change them)
+            SongIndex index = SongIndex;
+            SongData song = CurrentSong;
+            int current = currentSongIndex;
+
+            static string Html(object value) => WebUtility.HtmlEncode(value?.ToString() ?? "");
+
+            string nowPlaying = (song == null) ? "<h1>Loading...</h1>" : $"""
+    <h1>{Html(song.Title)}</h1>
+    <h1>{Html(song.Artist)}</h1>
+    <h1>{Html(song.Album)} ({song.Year}) - {Html(song.Genre)}</h1>
+""";
+
+            string last5 = "<h2>Last 5:</h2>\n";
+
+            if (index != null)
+            {
+                for (int i = Math.Min(current, index.Songs.Count) - 1; (i >= 0) && (i > (current - 6)); i--)
+                {
+                    last5 += $"<h3>{Html(index.Songs[i].Artist)} - {Html(index.Songs[i].Title)}</h3>\n";
+                }
+            }
+
+            return $"""
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -194,9 +295,7 @@ namespace MusicLib
     <title>Currently Playing</title>
 </head>
 <body>
-    <h1>{CurrentSong.Title}</h1>
-    <h1>{CurrentSong.Artist}</h1>
-    <h1>{CurrentSong.Album} ({CurrentSong.Year}) - {CurrentSong.Genre}</h1>
+{nowPlaying}
     <form method="post">
         <button formaction="/next_song" type="submit">Next Song</button>
         <button formaction="/playlist?type=rockish" type="submit">Rockish</button>
@@ -208,20 +307,6 @@ namespace MusicLib
   </body>
 </html>
 """;
-                        byte[] buffer = Encoding.UTF8.GetBytes(responseString);
-
-                        response.ContentLength64 = buffer.Length;
-                        response.ContentType = "text/html";
-
-                        using Stream output = response.OutputStream;
-                        output.Write(buffer, 0, buffer.Length);
-                    }
-                }
-                catch (Exception ex)
-                {
-
-                }
-            }
         }
     }
 }

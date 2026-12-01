@@ -32,7 +32,7 @@
 	</PropertyGroup>
 	<ItemGroup>
 		<PackageReference Include="Microsoft.Extensions.Configuration.UserSecrets" Version="10.0.7" />
-		<PackageReference Include="SkiaSharp.Views" Version="3.119.2" />
+		<PackageReference Include="SkiaSharp.Views" Version="4.157.0" />
 		<PackageReference Include="Xamarin.AndroidX.Leanback" Version="1.2.0.3" />
 	</ItemGroup>
 	<ItemGroup>
@@ -41,5 +41,9 @@
 	<Import Project="..\MusicUI\MusicUI.projitems" Label="Shared" />
 	<Import Project="..\Dependencies\UILayout\UILayout\UILayout.projitems" Label="Shared" />
 	<Import Project="..\Dependencies\UILayout\UILayout.DefaultTextures\UILayout.DefaultTextures.projitems" Label="Shared" />
-	<Import Project="..\Dependencies\UILayout\UILayout.Skia\UILayout.Skia.projitems" Label="Shared" />
+	<!-- UILayout's Skia backend, compiled in for Android: UILayout.Skia is a desktop project, its LayoutWindow the
+	     desktop window (LayoutView here is the Android one) -->
+	<ItemGroup>
+		<Compile Include="..\Dependencies\UILayout\UILayout.Skia\*.cs" Exclude="..\Dependencies\UILayout\UILayout.Skia\LayoutWindow.cs" Link="UILayout.Skia\%(Filename)%(Extension)" />
+	</ItemGroup>
 </Project>

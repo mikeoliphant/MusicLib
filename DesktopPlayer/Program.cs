@@ -1,37 +1,26 @@
 ﻿using MusicLib;
 using MusicUI;
-using System.Windows;
 using UILayout;
-using UILayout.Skia.WPF;
 
-namespace WpfApp
+namespace DesktopPlayer
 {
-    /// <summary>
-    /// Interaction logic for App.xaml
-    /// </summary>
-    public partial class App : Application
+    class Program
     {
-        protected override void OnStartup(StartupEventArgs e)
+        [STAThread]
+        static void Main(string[] args)
         {
-            base.OnStartup(e);
+            SkiaLayout layout = new SkiaLayout();
 
-            LayoutWindow layoutWindow = new LayoutWindow()
-            {
-                Width = 1024,
-                Height = 800
-            };
+            // The size of a TV in layout units
+            using var window = new LayoutWindow("MusicLib", 960, 540, layout);
 
             SMBFileProvider provider = new SMBFileProvider(@"smb://USBDISK/Share/MusicNew", "WORKGROUP", Secrets.SMBUser, Secrets.SMBPassword);
 
-            WindowsSongPlayContext playContext = new(provider);
+            DesktopSongPlayContext playContext = new(provider);
 
-            SkiaLayout ui = new SkiaLayout();
+            layout.RootUIElement = new MainInterface(playContext);
 
-            ui.RootUIElement = new MainInterface(playContext);
-
-            layoutWindow.SkiaCanvas.SetLayout(ui);            
-
-            layoutWindow.Show();
+            window.Run();
         }
     }
 }

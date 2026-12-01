@@ -1,15 +1,15 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
+  <!-- The desktop test UI: MusicUI in a UILayout.Skia LayoutWindow (Windows and Linux) -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <UseWPF>true</UseWPF>
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Dependencies\UILayout\UILayout.Skia.WPF\UILayout.Skia.WPF.csproj" />
+    <ProjectReference Include="..\Dependencies\UILayout\UILayout.Skia\UILayout.Skia.csproj" />
     <ProjectReference Include="..\MusicLib\MusicLib.csproj" />
   </ItemGroup>
 

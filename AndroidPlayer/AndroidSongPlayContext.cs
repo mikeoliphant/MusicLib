@@ -91,7 +91,8 @@ namespace AndroidPlayer
 
         private void Player_Completion(object? sender, EventArgs e)
         {
-            NextSong();
+            // Off the UI thread: loading the next song goes over the network
+            Task.Run(NextSong);
         }
 
         private async void Player_Prepared(object? sender, EventArgs e)

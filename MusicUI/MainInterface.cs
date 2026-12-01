@@ -6,6 +6,8 @@ using UILayout;
 
 namespace MusicUI
 {
+    // Changes to the elements are made on the UI thread, in HandleInput (the layout calls it every update): the song
+    // changes on the player's and the web server's threads, and photos load on a task, so those only leave word here.
     public class MainInterface : Dock
     {
         public SongPlayContext PlayContext { get; private set; }
@@ -19,13 +21,18 @@ namespace MusicUI
         int currentPhotoIndex = 0;
         HttpClient httpClient = new HttpClient();
         Random random = new();
-        bool needPhotoSkip = false;
+        volatile bool needPhotoSkip = false;
+        volatile bool displayChanged = false;
+        readonly object photoLock = new object();
+        UIImage? pendingPhoto;
 
         public MainInterface(SongPlayContext playContext)
         {
             PlayContext = playContext;
 
-            Layout.Current.DefaultFont = new UIFont { Typeface = SKTypeface.FromFamilyName("Arial", SKFontStyleWeight.Bold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright), TextSize = 48 };
+            // Sizes in layout units (a TV is about 960x540 of them): half the pixel sizes the UI was designed with, as Android
+            // TVs draw apps at 1080p with a density of 2
+            UIFont font = new UIFont { Typeface = SKTypeface.FromFamilyName("Arial", SKFontStyleWeight.Bold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright), TextSize = 24 };
 
             PlayContext.SongChanged += PlayContext_SongChanged;
 
@@ -34,26 +41,27 @@ namespace MusicUI
             splashWrapper = new UIElementWrapper { HorizontalAlignment = EHorizontalAlignment.Stretch, VerticalAlignment = EVerticalAlignment.Stretch };
             Children.Add(splashWrapper);
 
-            Dock uiDock = new Dock { Margin = 20 };
+            Dock uiDock = new Dock { Margin = 10 };
             Children.Add(uiDock);
 
             VerticalStack songInfoStack = new VerticalStack
             {
                 HorizontalAlignment = EHorizontalAlignment.Left,
                 VerticalAlignment = EVerticalAlignment.Bottom,
-                ChildSpacing = 20
+                ChildSpacing = 10
             };
 
             uiDock.Children.Add(songInfoStack);
 
-            songTitleText = new OutlinedText();
-            songArtistText = new OutlinedText();
+            songTitleText = new OutlinedText { TextFont = font };
+            songArtistText = new OutlinedText { TextFont = font };
 
             songInfoStack.Children.Add(songTitleText);
             songInfoStack.Children.Add(songArtistText);
 
             timeText = new OutlinedText
             {
+                TextFont = font,
                 HorizontalAlignment = EHorizontalAlignment.Right,
                 VerticalAlignment = EVerticalAlignment.Top
             };
@@ -87,7 +95,7 @@ namespace MusicUI
             {
                 await PlayContext.SetPlaylist("rockish_new");
 
-                UpdateDisplay();
+                displayChanged = true;
             }
 
             while (true)
@@ -119,28 +127,27 @@ namespace MusicUI
                 {
                     try
                     {
-                        using (Stream photoStream = await GetSplashPhotoStream(currentPhotos.Results[currentPhotoIndex], (int)Layout.Current.Bounds.Width, (int)Layout.Current.Bounds.Height))
+                        // The photo at the screen's size in pixels
+                        Layout layout = Layout.Current;
+
+                        int width = (int)Math.Ceiling(layout.Bounds.Width * layout.TotalScale);
+                        int height = (int)Math.Ceiling(layout.Bounds.Height * layout.TotalScale);
+
+                        using (Stream photoStream = await GetSplashPhotoStream(currentPhotos.Results[currentPhotoIndex], width, height))
                         {
                             if (photoStream != null)
                             {
-                                var skData = SKData.Create(photoStream);
+                                UIImage photo = new UIImage(photoStream);
 
-                                var bitmap = SKBitmap.Decode(skData);
+                                lock (photoLock)
+                                {
+                                    // One the UI hasn't shown yet is dropped
+                                    pendingPhoto?.Bitmap.Dispose();
 
-                                var oldChild = splashWrapper.Child as ImageElement;
-
-                                UIImage splashImage = new UIImage(bitmap);
-
-                                splashWrapper.Child = new ImageElement(splashImage);
-
-                                Layout.Current.AddDirtyRect(Layout.Current.Bounds);
-
-                                if (oldChild != null)
-                                    oldChild.Image.Bitmap.Dispose();
+                                    pendingPhoto = photo;
+                                }
                             }
                         }
-
-                        UpdateDisplay();
 
                         currentPhotoIndex++;
 
@@ -169,7 +176,7 @@ namespace MusicUI
 
         private void PlayContext_SongChanged(object? sender, EventArgs e)
         {
-            UpdateDisplay();
+            displayChanged = true;
         }
 
         public void BlacklistCurrentPhoto()
@@ -193,6 +200,54 @@ namespace MusicUI
             }
         }
 
+        public override void HandleInput(InputManager inputManager)
+        {
+            base.HandleInput(inputManager);
+
+            ShowPendingPhoto();
+
+            if (displayChanged || (timeText.Text != GetTimeText()))
+            {
+                displayChanged = false;
+
+                UpdateDisplay();
+            }
+        }
+
+        void ShowPendingPhoto()
+        {
+            UIImage? photo;
+
+            lock (photoLock)
+            {
+                photo = pendingPhoto;
+                pendingPhoto = null;
+            }
+
+            if (photo == null)
+                return;
+
+            var oldChild = splashWrapper.Child as ImageElement;
+
+            splashWrapper.Child = new ImageElement(photo)
+            {
+                HorizontalAlignment = EHorizontalAlignment.Stretch,
+                VerticalAlignment = EVerticalAlignment.Stretch
+            };
+
+            splashWrapper.UpdateContentLayout();
+
+            Layout.Current.AddDirtyRect(Layout.Current.Bounds);
+
+            if (oldChild != null)
+                oldChild.Image.Bitmap.Dispose();
+        }
+
+        static string GetTimeText()
+        {
+            return DateTime.Now.ToString("h:mmtt").ToLower();
+        }
+
         public void UpdateDisplay()
         {
             SongData currentSong = PlayContext.CurrentSong;
@@ -213,16 +268,18 @@ namespace MusicUI
                 }
             }
 
-            timeText.Text = DateTime.Now.ToString("h:mmtt").ToLower();
+            timeText.Text = GetTimeText();
 
             UpdateContentLayout();
+
+            Layout.Current.AddDirtyRect(ContentBounds);
         }
 
         public override bool HandleTouch(in Touch touch)
         {
             if (touch.TouchState == ETouchState.Pressed)
             {
-                PlayContext.NextSong();
+                Task.Run(PlayContext.NextSong);
             }
 
             return true;
@@ -232,13 +289,16 @@ namespace MusicUI
     public class OutlinedText : TextBlock
     {
         public UIColor OutlineColor { get; set; } = UIColor.Black;
-        public float OutlineSize { get; set; } = 2.0f;
+        // In pixels: whole pixels at any scale
+        public float OutlinePixels { get; set; } = 2.0f;
 
         protected override void DrawContents()
         {
-            for (float yOffset = -OutlineSize; yOffset <= OutlineSize; yOffset += OutlineSize)
+            float outlineSize = OutlinePixels / Layout.Current.TotalScale;
+
+            for (float yOffset = -outlineSize; yOffset <= outlineSize; yOffset += outlineSize)
             {
-                for (float xOffset = -OutlineSize; xOffset <= OutlineSize; xOffset += OutlineSize)
+                for (float xOffset = -outlineSize; xOffset <= outlineSize; xOffset += outlineSize)
                 {
                     Layout.Current.GraphicsContext.DrawText(Text, TextFont, ContentBounds.X + xOffset, ContentBounds.Y + yOffset, OutlineColor);
 

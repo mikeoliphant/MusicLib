@@ -2,7 +2,6 @@ using Android.Runtime;
 using Android.Views;
 using MusicLib;
 using MusicUI;
-using SkiaSharp.Views.Android;
 using UILayout;
 
 namespace AndroidPlayer
@@ -25,7 +24,7 @@ namespace AndroidPlayer
         {
             if (e.KeyCode == Keycode.DpadRight)
             {
-                playContext.NextSong();
+                Task.Run(playContext.NextSong);
 
                 return true;
             }
@@ -45,21 +44,17 @@ namespace AndroidPlayer
             
             this.ActionBar?.Hide();
 
-            // Set our view from the "main" layout resource
-            SetContentView(Resource.Layout.activity_main);
+            SkiaLayout layout = new SkiaLayout();
 
-            SkiaLayout.DefaultTextureNamespace = "AndroidPlayer";
+            layoutView = new LayoutView(this, layout);
 
-            layoutView = new(this);
+            SetContentView(layoutView);
 
             SMBFileProvider provider = new SMBFileProvider(@"smb://USBDISK/Share/MusicNew", "WORKGROUP", Secrets.SMBUser, Secrets.SMBPassword);
 
             playContext = new AndroidSongPlayContext(provider);
 
-            var canvasView = new SKCanvasView(this);
-            SetContentView(layoutView.CanvasView);
-
-            layoutView.RootUIElement = mainInterface = new MainInterface(playContext);
+            layout.RootUIElement = mainInterface = new MainInterface(playContext);
         }
     }
 }

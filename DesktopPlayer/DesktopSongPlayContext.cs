@@ -3,7 +3,7 @@ using MusicLib;
 using TagLib;
 using static System.Net.WebRequestMethods;
 
-namespace WpfApp
+namespace DesktopPlayer
 {
     public class StreamFileAbstraction : TagLib.File.IFileAbstraction
     {
@@ -26,14 +26,14 @@ namespace WpfApp
         }
     }
 
-    public class WindowsSongPlayContext : SongPlayContext
+    public class DesktopSongPlayContext : SongPlayContext
     {
-        static WindowsSongPlayContext()
+        static DesktopSongPlayContext()
         {
             HttpListenUrl = "http://localhost:8080/";
         }
 
-        public WindowsSongPlayContext(FileProvider fileProvider)
+        public DesktopSongPlayContext(FileProvider fileProvider)
             : base(fileProvider)
         {
 
